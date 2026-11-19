@@ -4,12 +4,14 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query, Header
 from sqlalchemy.orm import Session
 
 from redis_client import redis_client
+from redis.exceptions import RedisError
 from database import get_db
 from schemas import TaskCreate, TaskOut, TaskUpdate, TaskReplace, TaskPage
 from services import task_service
+from models import User
+from dependencies import get_current_user
 
 from services.task_service import (
-    UserNotFoundError,
     TaskNotFoundError,
     NoFieldsProvidedError,
     InvalidTaskDataError
@@ -26,70 +28,117 @@ router = APIRouter(
 NULL_CACHE_VALUE = "__NULL__"
 
 
-# 1. 清除任务列表缓存
-def invalidate_task_list_cache():
-    keys = list(
-        redis_client.scan_iter(match="tasks:list:*")
-    )
+# 1. 清除指定用户的任务列表缓存
+def invalidate_task_list_cache(user_id: int):
+    try:
+        keys = list(
+            redis_client.scan_iter(
+                match=f"tasks:list:user_id={user_id}:*"
+            )
+        )
 
-    print(f"找到的列表缓存：{keys}")
+        if keys:
+            deleted_count = redis_client.delete(*keys)
+        else:
+            deleted_count = 0
 
-    if keys:
-        deleted_count = redis_client.delete(*keys)
-    else:
-        deleted_count = 0
+        print(
+            f"Task List Cache INVALIDATED: "
+            f"user={user_id}, deleted={deleted_count}"
+        )
 
-    print(f"Task List Cache INVALIDATED: {deleted_count} keys")
+        return True
+
+    except RedisError as exc:
+        print(
+            f"Task List Cache INVALIDATION FAILED: "
+            f"user={user_id}, error={exc}"
+        )
+        return False
 
 
 # 2. 清除指定任务的详情缓存
-def invalidate_task_detail_cache(task_id: int):
-    cache_key = f"tasks:detail:{task_id}"
+def invalidate_task_detail_cache(task_id: int, user_id: int):
+    try:
+        cache_key = f"tasks:detail:{user_id}:{task_id}"
 
-    deleted_count = redis_client.delete(cache_key)
+        deleted_count = redis_client.delete(cache_key)
 
-    print(f"Task Detail Cache INVALIDATED: {task_id}, {deleted_count} key")
+        print(
+            f"Task Detail Cache INVALIDATED: "
+            f"{user_id}:{task_id}, deleted={deleted_count}"
+        )
+
+        return True
+
+    except RedisError as exc:
+        print(
+            f"Task Detail Cache INVALIDATION FAILED: "
+            f"{user_id}:{task_id}, error={exc}"
+        )
+        return False
 
 
 # 3. 同时清除任务列表和详情缓存
-def invalidate_task_cache(task_id: int):
-    invalidate_task_list_cache()
-    invalidate_task_detail_cache(task_id)
+def invalidate_task_cache(task_id: int, user_id: int):
+    list_success = invalidate_task_list_cache(user_id)
+
+    detail_success = invalidate_task_detail_cache(
+        task_id,
+        user_id
+    )
+
+    if not list_success or not detail_success:
+        print(
+            f"WARNING: Cache invalidation incomplete "
+            f"for user={user_id}, task={task_id}"
+        )
 
 
-# GET：查询任务列表（Redis 缓存）
+
+# GET：查询任务列表（Redis 缓存 + 故障降级）
 @router.get("", response_model=TaskPage)
 def get_tasks(
     status: Literal["pending", "completed"] | None = None,
-    user_id: int | None = Query(default=None, ge=1),
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=10, ge=1, le=100),
     sort_by: Literal["id", "created_at"] = "id",
     order: Literal["asc", "desc"] = "asc",
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     cache_key = (
         f"tasks:list:"
+        f"user_id={current_user.id}:"
         f"status={status}:"
-        f"user_id={user_id}:"
         f"skip={skip}:"
         f"limit={limit}:"
         f"sort_by={sort_by}:"
         f"order={order}"
     )
 
-    cached_data = redis_client.get(cache_key)
+    # 1. 默认 Redis 可用
+    redis_available = True
 
-    if cached_data is not None:
-        print("Redis Cache HIT")
-        return TaskPage.model_validate_json(cached_data)
+    # 2. 尝试读取 Redis
+    try:
+        cached_data = redis_client.get(cache_key)
 
-    print("Redis Cache MISS")
+        if cached_data is not None:
+            print("Redis Cache HIT")
+            return TaskPage.model_validate_json(cached_data)
 
+        print("Redis Cache MISS")
+
+    except RedisError as exc:
+        redis_available = False
+        print(f"Redis GET FAILED, fallback to MySQL: {exc}")
+
+    # 3. Redis MISS 或 Redis 不可用，查询 MySQL
     result = task_service.get_tasks(
         db=db,
+        owner_id=current_user.id,
         status=status,
-        user_id=user_id,
         skip=skip,
         limit=limit,
         sort_by=sort_by,
@@ -98,71 +147,98 @@ def get_tasks(
 
     response = TaskPage.model_validate(result)
 
-    redis_client.setex(
-        cache_key,
-        60,
-        response.model_dump_json()
-    )
+    # 4. 只有 Redis 可用时才尝试回填缓存
+    if redis_available:
+        try:
+            redis_client.set(
+                cache_key,
+                response.model_dump_json(),
+                ex=60
+            )
+            print("Redis Cache SET")
 
+        except RedisError as exc:
+            print(f"Redis SETEX FAILED: {exc}")
+
+    # 5. 返回结果
     return response
 
 
-# GET：查询任务详情（Redis 缓存）
+# GET：查询任务详情（Redis 缓存 + 故障降级）
 @router.get("/{task_id}", response_model=TaskOut)
 def get_task(
     task_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
-    # 1. 生成详情缓存 Key
-    cache_key = f"tasks:detail:{task_id}"
+    cache_key = f"tasks:detail:{current_user.id}:{task_id}"
 
-    # 2. 查询 Redis
-    cached_data = redis_client.get(cache_key)
+    redis_available = True
 
-    # 3. 缓存命中
-    if cached_data is not None:
-        print("Task Detail Cache HIT")
-
-        # 如果缓存的是空值，直接返回 404
-        if cached_data == NULL_CACHE_VALUE:
-            raise HTTPException(
-                status_code=404,
-                detail="Task not found"
-            )
-
-        # 如果缓存的是正常任务，转换为 Pydantic 模型
-        return TaskOut.model_validate_json(cached_data)
-
-    # 4. 缓存未命中，查询 MySQL
-    print("Task Detail Cache MISS")
-
+    # 1. 查询 Redis
     try:
-        task = task_service.get_task(db, task_id)
+        cached_data = redis_client.get(cache_key)
+
+        if cached_data is not None:
+            print("Task Detail Cache HIT")
+
+            if cached_data == NULL_CACHE_VALUE:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Task not found"
+                )
+
+            return TaskOut.model_validate_json(cached_data)
+
+        print("Task Detail Cache MISS")
+
+    except RedisError as exc:
+        redis_available = False
+        print(f"Redis GET FAILED: {exc}")
+
+    # 2. 查询 MySQL
+    try:
+        task = task_service.get_task(
+            db,
+            task_id,
+            current_user.id
+        )
 
     except TaskNotFoundError:
-        # 5. 数据不存在，缓存空值 30 秒
-        redis_client.setex(
-            cache_key,
-            30,
-            NULL_CACHE_VALUE
-        )
+        # 3. 只有 Redis 可用时才缓存空值
+        if redis_available:
+            try:
+                redis_client.set(
+                    cache_key,
+                    NULL_CACHE_VALUE,
+                    ex=30
+                )
+            except RedisError as exc:
+                print(f"Redis NULL CACHE FAILED: {exc}")
 
         raise HTTPException(
             status_code=404,
             detail="Task not found"
         )
 
-    # 6. 数据存在，转换为 Pydantic 模型
     response = TaskOut.model_validate(task)
 
-    # 7. 缓存正常数据 60 秒
-    redis_client.setex(
-        cache_key,
-        60,
-        response.model_dump_json()
-    )
+    # 4. 只有 Redis 可用时才回填详情缓存
+    if redis_available:
+        try:
+            redis_client.set(
+                cache_key,
+                response.model_dump_json(),
+		ex=60
+            )
+            print("Task Detail Cache SET")
+
+        except RedisError as exc:
+            print(f"Redis SETEX FAILED: {exc}")
 
     return response
+
+
 
 
 # POST：创建任务
@@ -173,29 +249,34 @@ def get_task(
 )
 def create_task(
     task_data: TaskCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
-    try:
-        task = task_service.create_task(db, task_data)
+    task = task_service.create_task(
+        db,
+        task_data,
+        current_user.id
+    )
 
-    except UserNotFoundError as exc:
-        raise HTTPException(404, detail=str(exc))
-
-    # 创建成功，清理相关缓存
-    invalidate_task_cache(task.id)
+    invalidate_task_cache(task.id, current_user.id)
 
     return task
-
 
 # PATCH：部分更新
 @router.patch("/{task_id}", response_model=TaskOut)
 def update_task(
     task_id: int,
     task_data: TaskUpdate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     try:
-        task = task_service.update_task(db, task_id, task_data)
+        task = task_service.update_task(
+            db,
+            task_id,
+            task_data,
+            current_user.id
+        )
 
     except TaskNotFoundError as exc:
         raise HTTPException(404, detail=str(exc))
@@ -206,41 +287,55 @@ def update_task(
     except InvalidTaskDataError as exc:
         raise HTTPException(422, detail=str(exc))
 
-    # 更新成功，清理列表缓存和详情缓存
-    invalidate_task_cache(task_id)
+    invalidate_task_cache(task_id, current_user.id)
 
     return task
-
 
 # PUT：完整更新
 @router.put("/{task_id}", response_model=TaskOut)
 def replace_task(
     task_id: int,
     task_data: TaskReplace,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
-    task = task_service.replace_task(db, task_id, task_data)
+    try:
+        task = task_service.replace_task(
+            db,
+            task_id,
+            task_data,
+            current_user.id
+        )
 
-    invalidate_task_list_cache()
+    except TaskNotFoundError as exc:
+        raise HTTPException(404, detail=str(exc))
+
+    invalidate_task_cache(task_id, current_user.id)
 
     return task
+
 
 # DELETE：删除任务
 @router.delete("/{task_id}")
 def delete_task(
     task_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     try:
-        result = task_service.delete_task(db, task_id)
+        result = task_service.delete_task(
+            db,
+            task_id,
+            current_user.id
+        )
 
     except TaskNotFoundError as exc:
         raise HTTPException(404, detail=str(exc))
 
-    # 删除成功，清理列表缓存和详情缓存
-    invalidate_task_cache(task_id)
+    invalidate_task_cache(task_id, current_user.id)
 
     return result
+
 
 # HTTP 参数综合测试
 @router.post("/{task_id}/parameter-demo")
@@ -255,4 +350,24 @@ def parameter_demo(
         "notify": notify,
         "x_token": x_token,
         "body": task_data.model_dump(exclude_unset=True)
+    }
+
+# Path Parameters 测试
+@router.get("/{task_id}/path-demo")
+def path_demo(task_id: int):
+    return {
+        "message": "Path parameter received",
+        "task_id": task_id,
+        "python_type": type(task_id).__name__
+    }
+
+# Headers 测试
+@router.get("/headers/demo")
+def header_demo(
+    user_agent: str | None = Header(default=None),
+    x_client_name: str | None = Header(default=None)
+):
+    return {
+        "user_agent": user_agent,
+        "x_client_name": x_client_name
     }

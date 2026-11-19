@@ -7,7 +7,7 @@ class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     description: str | None = None
     status: Literal["pending", "completed"] = "pending"
-    user_id: int
+
 class TaskOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -36,3 +36,28 @@ class TaskPage(BaseModel):
     skip: int
     limit: int
     items: list[TaskOut]
+# 用户注册请求模型
+class UserCreate(BaseModel):
+    username: str = Field(min_length=3, max_length=50)
+    email: str = Field(min_length=3, max_length=100)
+    password: str = Field(min_length=8, max_length=128)
+
+
+# 用户公开信息响应模型
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    username: str
+    email: str
+
+# 用户登录请求模型
+class UserLogin(BaseModel):
+    username: str
+    password: str
+
+
+# JWT Token 响应模型
+class Token(BaseModel):
+    access_token: str
+    token_type: str

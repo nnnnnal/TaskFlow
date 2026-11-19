@@ -1,9 +1,11 @@
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from routers.tasks import router as tasks_router
+from routers.auth import router as auth_router
+
 from services.task_service import (
-    UserNotFoundError,
     TaskNotFoundError,
     NoFieldsProvidedError,
     InvalidTaskDataError
@@ -16,19 +18,12 @@ app = FastAPI(
     version="1.0.0"
 )
 
+app.include_router(auth_router)
+
 
 @app.get("/")
 def read_root():
     return {"message": "Hello FastAPI"}
-
-
-# 用户不存在
-@app.exception_handler(UserNotFoundError)
-async def user_not_found_handler(request: Request, exc: UserNotFoundError):
-    return JSONResponse(
-        status_code=404,
-        content={"detail": str(exc)}
-    )
 
 
 # 任务不存在

@@ -35,6 +35,11 @@ class User(Base):
         unique=True
     )
 
+    hashed_password: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True
+    )
+
     tasks: Mapped[list["Task"]] = relationship(
         back_populates="user"
     )
