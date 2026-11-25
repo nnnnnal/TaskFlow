@@ -44,7 +44,8 @@ def get_current_user(
     if not isinstance(user_id, str):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token payload"
+            detail="Invalid token payload",
+            headers={"WWW-Authenticate": "Bearer"}
         )
 
     try:
@@ -52,7 +53,8 @@ def get_current_user(
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token payload"
+            detail="Invalid token payload",
+            headers={"WWW-Authenticate": "Bearer"}
         )
 
     # 6. 查询数据库中的用户
@@ -61,7 +63,8 @@ def get_current_user(
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found"
+            detail="User not found",
+            headers={"WWW-Authenticate": "Bearer"}
         )
 
     # 7. 返回当前用户对象

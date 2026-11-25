@@ -17,6 +17,8 @@ class TaskOut(BaseModel):
     status: str
     created_at: datetime | None
     user_id: int
+    version: int
+
 class TaskUpdate(BaseModel):
     title: str | None = Field(
         default=None,
@@ -27,10 +29,16 @@ class TaskUpdate(BaseModel):
     description: str | None = None
 
     status: Literal["pending", "completed"] | None = None
+
+    expected_version: int = Field(ge=1)
+
 class TaskReplace(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     description: str | None
     status: Literal["pending", "completed"]
+
+    expected_version: int = Field(ge=1)
+
 class TaskPage(BaseModel):
     total: int
     skip: int

@@ -1,18 +1,13 @@
-# Python
 __pycache__/
 *.py[cod]
-
-# Virtual environment
 .venv/
 venv/
-
-# Environment variables
 .env
-
-# Testing
+.env.*
+!.env.example
 .pytest_cache/
 .coverage
-
-# IDE
+htmlcov/
 .idea/
 .vscode/
+*.log

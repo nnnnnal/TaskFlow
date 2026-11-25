@@ -19,10 +19,13 @@ def test_cross_user_crud_isolation(
             "status": "pending"
         }
     )
-
     assert create_response.status_code == 201
 
-    task_id = create_response.json()["id"]
+    task = create_response.json()
+
+    task_id = task["id"]
+    task_version = task["version"]
+
 
     # 用户 B GET
     get_response = client.get(
@@ -32,12 +35,13 @@ def test_cross_user_crud_isolation(
 
     assert get_response.status_code == 404
 
-    # 用户 B PATCH
+    # 用户B尝试修改用户A的任务
     patch_response = client.patch(
         f"/tasks/{task_id}",
-        headers=headers_b,
+        headers=user_pair["b"]["headers"],
         json={
-            "title": "用户B尝试修改"
+            "title": "用户B尝试修改用户A的任务",
+            "expected_version": task_version
         }
     )
 
@@ -46,11 +50,12 @@ def test_cross_user_crud_isolation(
     # 用户 B PUT
     put_response = client.put(
         f"/tasks/{task_id}",
-        headers=headers_b,
+        headers=user_pair["b"]["headers"],
         json={
-            "title": "用户B尝试替换",
+            "title": "用户B尝试替换用户A的任务",
             "description": "越权操作",
-            "status": "completed"
+            "status": "completed",
+        "expected_version": task_version
         }
     )
 

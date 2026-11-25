@@ -1,0 +1,190 @@
+name: taskflow
+
+services:
+
+  # 1. MySQL
+  mysql:
+    image: mysql:8.4
+    container_name: taskflow-mysql
+    restart: unless-stopped
+
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?required}
+      MYSQL_DATABASE: ${DB_NAME:-taskflow}
+      MYSQL_USER: ${DB_USER:?required}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?required}
+
+    ports:
+      - "127.0.0.1:3307:3306"
+
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./docker/mysql/init/01-create-test-db.sh:/docker-entrypoint-initdb.d/01-create-test-db.sh:ro
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'mysqladmin ping -h 127.0.0.1 -uroot -p"$${MYSQL_ROOT_PASSWORD}" --silent'
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+    networks:
+      - taskflow-network
+
+
+  # 2. Redis
+  redis:
+    image: redis:8-alpine
+    container_name: taskflow-redis
+    restart: unless-stopped
+
+    command: ["redis-server", "--appendonly", "yes"]
+
+    ports:
+      - "127.0.0.1:6380:6379"
+
+    volumes:
+      - redis_data:/data
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+    networks:
+      - taskflow-network
+
+
+  # 3. 数据库初始化
+  db-init:
+    image: taskflow-api:local
+
+    build:
+      context: .
+      args:
+        INSTALL_DEV: "false"
+
+    container_name: taskflow-db-init
+    restart: "no"
+
+    command: ["alembic", "upgrade", "head"]
+
+    environment:
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_NAME: ${DB_NAME:-taskflow}
+      DB_USER: ${DB_USER:?required}
+      DB_PASSWORD: ${DB_PASSWORD:?required}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?required}
+
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+    networks:
+      - taskflow-network
+
+
+  # 4. FastAPI
+  app:
+    image: taskflow-api:local
+
+    build:
+      context: .
+      args:
+        INSTALL_DEV: "false"
+
+    container_name: taskflow-api
+    restart: unless-stopped
+
+    environment:
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_NAME: ${DB_NAME:-taskflow}
+      DB_USER: ${DB_USER:?required}
+      DB_PASSWORD: ${DB_PASSWORD:?required}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?required}
+
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_DB: "0"
+
+    ports:
+      - "127.0.0.1:8000:8000"
+
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/').read()"
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+    networks:
+      - taskflow-network
+
+
+  # 5. 自动化测试
+  test:
+    image: taskflow-test:local
+
+    build:
+      context: .
+      args:
+        INSTALL_DEV: "true"
+
+    profiles:
+      - test
+
+    container_name: taskflow-test
+
+    command: ["python", "-m", "pytest", "-v"]
+
+    environment:
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_NAME: ${DB_NAME:-taskflow}
+      DB_USER: ${DB_USER:?required}
+      DB_PASSWORD: ${DB_PASSWORD:?required}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?required}
+
+      TEST_DB_NAME: taskflow_test
+
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_DB: "0"
+
+      TEST_REDIS_HOST: redis
+      TEST_REDIS_PORT: "6379"
+      TEST_REDIS_DB: "1"
+
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+    networks:
+      - taskflow-network
+
+
+volumes:
+  mysql_data:
+  redis_data:
+
+
+networks:
+  taskflow-network:
+    driver: bridge

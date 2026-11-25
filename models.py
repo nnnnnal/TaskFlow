@@ -3,7 +3,14 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import String, Text, ForeignKey, TIMESTAMP, text
+from sqlalchemy import (
+    String,
+    Text,
+    ForeignKey,
+    TIMESTAMP,
+    text,
+    Index
+)
 from sqlalchemy.dialects.mysql import INTEGER
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -49,6 +56,10 @@ class User(Base):
 class Task(Base):
     __tablename__ = "tasks"
 
+    __table_args__ = (
+        Index("idx_tasks_title", "title"),
+    )
+
     id: Mapped[int] = mapped_column(
         INTEGER(unsigned=True),
         primary_key=True,
@@ -83,6 +94,16 @@ class Task(Base):
         nullable=False
     )
 
+    version: Mapped[int] = mapped_column(
+        INTEGER(unsigned=True),
+        nullable=False,
+        default=1,
+        server_default=text("1")
+    )
+
     user: Mapped["User"] = relationship(
         back_populates="tasks"
     )
+    __mapper_args__ = {
+        "version_id_col": version
+    }

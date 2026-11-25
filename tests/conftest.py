@@ -1,4 +1,4 @@
-
+import os
 import uuid
 
 import pytest
@@ -17,7 +17,10 @@ from models import Base
 # 1. 测试数据库配置
 # ==============================
 
-TEST_DATABASE_NAME = "taskflow_test"
+TEST_DATABASE_NAME = os.getenv(
+    "TEST_DB_NAME",
+    "taskflow_test"
+)
 
 test_database_url = database_url.set(
     database=TEST_DATABASE_NAME
@@ -166,9 +169,15 @@ def test_redis(monkeypatch):
     from routers import tasks as tasks_router
 
     test_client = redis.Redis(
-        host="127.0.0.1",
-        port=6379,
-        db=1,
+        host=os.getenv(
+            "TEST_REDIS_HOST",
+            os.getenv("REDIS_HOST", "127.0.0.1")
+        ),
+        port=int(os.getenv(
+            "TEST_REDIS_PORT",
+            os.getenv("REDIS_PORT", "6379")
+        )),
+        db=int(os.getenv("TEST_REDIS_DB", "1")),
         decode_responses=True,
         socket_connect_timeout=1,
         socket_timeout=1

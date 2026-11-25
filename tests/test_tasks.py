@@ -20,7 +20,7 @@ def test_task_crud_lifecycle(client, user_pair, test_redis):
     task = create_response.json()
 
     task_id = task["id"]
-
+    assert task["version"] == 1
     assert task["user_id"] == user_pair["a"]["id"]
     assert task["title"] == "pytest CRUD 测试"
 
@@ -51,13 +51,15 @@ def test_task_crud_lifecycle(client, user_pair, test_redis):
         f"/tasks/{task_id}",
         headers=headers,
         json={
-            "title": "pytest PATCH 测试"
-        }
+            "title": "pytest PATCH 测试",
+            "expected_version": task["version"]
+   }
     )
-
     assert patch_response.status_code == 200
 
     assert patch_response.json()["title"] == "pytest PATCH 测试"
+    # 验证 PATCH 成功后版本号递增
+    assert patch_response.json()["version"] == task["version"] + 1
 
     # PUT：完整更新
     put_response = client.put(
@@ -66,7 +68,8 @@ def test_task_crud_lifecycle(client, user_pair, test_redis):
         json={
             "title": "pytest PUT 测试",
             "description": "完整替换任务内容",
-            "status": "completed"
+            "status": "completed",
+            "expected_version": patch_response.json()["version"]
         }
     )
 
@@ -74,6 +77,8 @@ def test_task_crud_lifecycle(client, user_pair, test_redis):
 
     assert put_response.json()["title"] == "pytest PUT 测试"
     assert put_response.json()["status"] == "completed"
+# 验证 PUT 成功后版本号再次递增
+    assert put_response.json()["version"] == patch_response.json()["version"] + 1
 
     # DELETE：删除任务
     delete_response = client.delete(
@@ -150,7 +155,9 @@ def test_task_filter_pagination_and_validation(
     empty_patch = client.patch(
         f"/tasks/{existing_task_id}",
         headers=headers,
-        json={}
+        json={
+             "expected_version": data["items"][0]["version"]
+        }
     )
 
     assert empty_patch.status_code == 400
@@ -160,9 +167,81 @@ def test_task_filter_pagination_and_validation(
         f"/tasks/{existing_task_id}",
         headers=headers,
         json={
+            "expected_version": data["items"][0]["version"],
             "title": None
         }
     )
 
     assert null_title_patch.status_code == 422
 
+# 3. 测试乐观锁：拒绝过期版本更新
+def test_task_optimistic_lock(
+    client,
+    user_pair,
+    test_redis
+):
+    headers = user_pair["a"]["headers"]
+
+    # 1. 创建任务
+    create_response = client.post(
+        "/tasks",
+        headers=headers,
+        json={
+            "title": "Optimistic Lock Test"
+        }
+    )
+
+    assert create_response.status_code == 201
+
+    task = create_response.json()
+    task_id = task["id"]
+    old_version = task["version"]
+
+    # 2. 第一次更新成功
+    first_response = client.patch(
+        f"/tasks/{task_id}",
+        headers=headers,
+        json={
+            "title": "First Update",
+            "expected_version": old_version
+        }
+    )
+
+    assert first_response.status_code == 200
+    assert first_response.json()["version"] == old_version + 1
+
+    # 3. 使用旧版本再次更新
+    stale_response = client.patch(
+        f"/tasks/{task_id}",
+        headers=headers,
+        json={
+            "title": "Stale Update",
+            "expected_version": old_version
+        }
+    )
+
+    assert stale_response.status_code == 409
+
+    # 4. 使用旧版本执行 PUT
+    stale_put_response = client.put(
+        f"/tasks/{task_id}",
+        headers=headers,
+        json={
+            "title": "Stale PUT",
+            "description": "Stale data",
+            "status": "completed",
+            "expected_version": old_version
+        }
+    )
+
+    assert stale_put_response.status_code == 409
+
+    # 5. 验证数据没有被覆盖
+    final_response = client.get(
+        f"/tasks/{task_id}",
+        headers=headers
+    )
+
+    assert final_response.status_code == 200
+    assert final_response.json()["title"] == "First Update"
+    assert final_response.json()["version"] == old_version + 1

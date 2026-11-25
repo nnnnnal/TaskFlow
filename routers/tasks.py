@@ -14,7 +14,8 @@ from dependencies import get_current_user
 from services.task_service import (
     TaskNotFoundError,
     NoFieldsProvidedError,
-    InvalidTaskDataError
+    InvalidTaskDataError,
+    TaskVersionConflictError
 )
 
 
@@ -286,6 +287,11 @@ def update_task(
 
     except InvalidTaskDataError as exc:
         raise HTTPException(422, detail=str(exc))
+    except TaskVersionConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc)
+        )
 
     invalidate_task_cache(task_id, current_user.id)
 
@@ -309,6 +315,11 @@ def replace_task(
 
     except TaskNotFoundError as exc:
         raise HTTPException(404, detail=str(exc))
+    except TaskVersionConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc)
+        )
 
     invalidate_task_cache(task_id, current_user.id)
 
@@ -331,7 +342,11 @@ def delete_task(
 
     except TaskNotFoundError as exc:
         raise HTTPException(404, detail=str(exc))
-
+    except TaskVersionConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc)
+        )
     invalidate_task_cache(task_id, current_user.id)
 
     return result

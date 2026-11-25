@@ -89,7 +89,10 @@ def test_task_detail_and_null_cache(
 
     assert create_response.status_code == 201
 
-    task_id = create_response.json()["id"]
+    task = create_response.json()
+
+    task_id = task["id"]
+    task_version = task["version"]
 
     # 第一次查询详情
     first_response = client.get(
@@ -167,6 +170,7 @@ def test_cache_invalidation_is_user_scoped(
             "status": "pending"
         }
     ).json()
+    task_version = task_a["version"]
 
     # B 创建任务
     task_b = client.post(
@@ -217,7 +221,8 @@ def test_cache_invalidation_is_user_scoped(
         f"/tasks/{task_a['id']}",
         headers=headers_a,
         json={
-            "title": "A修改后的任务"
+            "title": "A修改后的任务",
+	    "expected_version": task_version
         }
     )
 

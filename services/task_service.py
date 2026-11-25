@@ -3,6 +3,7 @@ from typing import Literal
 
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from models import Task
 from schemas import TaskCreate, TaskUpdate, TaskReplace
@@ -20,6 +21,9 @@ class NoFieldsProvidedError(Exception):
 class InvalidTaskDataError(Exception):
     pass
 
+class TaskVersionConflictError(Exception):
+    pass
+
 
 # 统一处理数据库事务提交
 def commit_or_rollback(db: Session):
@@ -29,6 +33,26 @@ def commit_or_rollback(db: Session):
         db.rollback()
         raise
 
+def check_task_version(
+    db: Session,
+    task: Task,
+    expected_version: int
+):
+    if task.version != expected_version:
+        db.rollback()
+
+        raise TaskVersionConflictError(
+            "Task has been modified. Please reload and retry."
+        )
+
+def commit_with_version_check(db: Session):
+    try:
+        commit_or_rollback(db)
+
+    except StaleDataError as exc:
+        raise TaskVersionConflictError(
+            "Task has been modified. Please reload and retry."
+        ) from exc
 
 # 1. 查询任务列表
 def get_tasks(
@@ -124,7 +148,6 @@ def create_task(
 
     return task
 
-
 # 4. PATCH 部分更新
 def update_task(
     db: Session,
@@ -136,6 +159,8 @@ def update_task(
 
     update_data = task_data.model_dump(exclude_unset=True)
 
+    expected_version = update_data.pop("expected_version")
+
     if not update_data:
         raise NoFieldsProvidedError("No fields provided")
 
@@ -145,10 +170,20 @@ def update_task(
     if update_data.get("status", "not_provided") is None:
         raise InvalidTaskDataError("Status cannot be null")
 
+    # 1. 检查客户端提交的版本
+    check_task_version(
+        db,
+        task,
+        expected_version
+    )
+
+    # 2. 修改任务属性
     for field, value in update_data.items():
         setattr(task, field, value)
 
-    commit_or_rollback(db)
+    # 3. 提交，SQLAlchemy 再次检查数据库版本
+    commit_with_version_check(db)
+
     db.refresh(task)
 
     return task
@@ -163,15 +198,24 @@ def replace_task(
 ):
     task = get_task(db, task_id, owner_id)
 
+    # 1. 检查客户端提交的版本
+    check_task_version(
+        db,
+        task,
+        task_data.expected_version
+    )
+
+    # 2. 完整替换任务属性
     task.title = task_data.title
     task.description = task_data.description
     task.status = task_data.status
 
-    commit_or_rollback(db)
+    # 3. 提交
+    commit_with_version_check(db)
+
     db.refresh(task)
 
     return task
-
 
 # 6. 删除任务
 def delete_task(
@@ -182,6 +226,5 @@ def delete_task(
     task = get_task(db, task_id, owner_id)
 
     db.delete(task)
-    commit_or_rollback(db)
-
+    commit_with_version_check(db)
     return {"message": "Task deleted successfully"}

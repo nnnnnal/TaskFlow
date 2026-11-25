@@ -1,4 +1,5 @@
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models import User
@@ -48,7 +49,41 @@ def create_user(db: Session, user_data: UserCreate):
 
     # 5. 保存到数据库
     db.add(user)
-    db.commit()
+
+    try:
+        db.commit()
+
+    except IntegrityError as exc:
+        db.rollback()
+
+        # 检查是否发生用户名唯一约束冲突
+        existing_user = db.scalar(
+            select(User).where(User.username == user_data.username)
+        )
+
+        if existing_user is not None:
+            raise UsernameAlreadyExistsError(
+                "Username already exists"
+            ) from exc
+
+        # 检查是否发生邮箱唯一约束冲突
+        existing_email = db.scalar(
+            select(User).where(User.email == user_data.email)
+        )
+
+        if existing_email is not None:
+            raise EmailAlreadyExistsError(
+                "Email already exists"
+            ) from exc
+
+        # 其他数据库完整性错误继续向上抛出
+        raise
+
+    except Exception:
+        db.rollback()
+        raise
+
+
     db.refresh(user)
 
     return user
